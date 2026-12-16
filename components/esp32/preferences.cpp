@@ -509,7 +509,6 @@ void ESP32Preferences::open() {
 #else
   esp_err_t err = nvs_flash_init();
 #endif
-  this->nvs_ready = err == ESP_OK;
   if (err == ESP_OK)
     err = nvs_open(ESPHOME_NAMESPACE, NVS_READWRITE, &this->nvs_handle);
 
@@ -551,7 +550,7 @@ void ESP32Preferences::open() {
     this->nvs_handle = 0;
     nvs_flash_deinit();
     nvs_flash_erase();
-    this->nvs_ready = nvs_flash_init() == ESP_OK;
+    nvs_flash_init();
     err = nvs_open(ESPHOME_NAMESPACE, NVS_READWRITE, &this->nvs_handle);
     if (err != ESP_OK)
       return;
