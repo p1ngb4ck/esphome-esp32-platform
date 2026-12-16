@@ -1888,10 +1888,6 @@ BOARDS = {
         "name": "Espressif ESP32-S31-Function-CoreBoard-1 (16 MB Flash Quad, 16 MB PSRAM Octal)",
         "variant": VARIANT_ESP32S31,
     },
-    "esp32-s31-function-coreboard-1": {
-        "name": "Espressif ESP32-S31-Function-CoreBoard-1",
-        "variant": VARIANT_ESP32S31,
-    },
     "esp32-solo1": {
         "name": "Espressif Generic ESP32-solo1 4M Flash",
         "variant": VARIANT_ESP32,
