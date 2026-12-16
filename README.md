@@ -49,9 +49,9 @@ need `api:`; on main they stop the code generation for now (`fnv1_hash` is not i
 
 ## Catalog
 Components (folder on `main` - options):
-- [`esp32`](https://github.com/p1ngb4ck/esphome-esp32-platform/tree/main/esphome/components/esp32) - [esp32][o-esp32],
+- [`esp32`](https://github.com/p1ngb4ck/esphome-esp32-platform/tree/main/components/esp32) - [esp32][o-esp32],
   [build variables][o-build], [crash dumps][o-core], [API actions][o-api], [for component authors][o-auth]
-- [`psram`](https://github.com/p1ngb4ck/esphome-esp32-platform/tree/main/esphome/components/psram) - [psram][o-psram]
+- [`psram`](https://github.com/p1ngb4ck/esphome-esp32-platform/tree/main/components/psram) - [psram][o-psram]
 
 Branches:
 - [main][b-main] (the whole topic)
@@ -106,7 +106,7 @@ over the API, chip / flash / PSRAM facts for other components, ESP32-P4 PSRAM sp
 Function CoreBoard, fixes for the ESP32-P4 restart and ESP-IDF 6.1, and helpers other topics build on (replacing an
 IDF component, the loop task's core, NVS defaults at build time).
 
-Base: ESPHome `dev` at `a5a75738ad`.
+Base: ESPHome `dev` at `994a87176f`.
 
 ## Examples
 
@@ -141,7 +141,7 @@ crash dumps, the helpers for component authors.
 
 ## Branches
 
-One branch per change; `main` contains every branch. Base: ESPHome `dev` at `a5a75738ad`.
+One branch per change; `main` contains every branch. Base: ESPHome `dev` at `994a87176f`.
 The NVS branches (`pr/esp32-nvs-ready`, `pr/esp32-nvs-defaults`, `pr/esp32-nvs-actions`) are in
 [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) with the NVS guard (`pr/nvs`); their
 code (the NVS actions `nvs_list` / `nvs_erase`, `nvs_ready`, `add_nvs_default`) is also on this repository's `main`.
@@ -192,7 +192,7 @@ Everyone this project builds on: [ATTRIBUTIONS.md](https://github.com/p1ngb4ck/e
 
 ## Branch structure
 
-Each `pr/` branch holds one part of this topic on top of upstream and says in its `BRANCH.md` what it is based on.
+Every branch holds only this topic's components in `components/` (for `external_components`); the ESPHome core and every other component come from the installed ESPHome or from the topic repos named above. Each `pr/` branch holds one part of this topic and says in its `BRANCH.md` what it is based on.
 `main` holds all of them.
 
 | Branch | Based on |
