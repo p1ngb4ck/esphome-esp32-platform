@@ -4,6 +4,11 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #include "esphome/core/preferences_rtc.h"
+#include "nvs_guard.h"
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+#include "esphome/components/storage/storage.h"
+#include "esphome/components/binary_storage/nvs_store.h"
+#endif
 #include <esp_attr.h>
 #include <esp_idf_version.h>
 #include <nvs_flash.h>
@@ -24,6 +29,29 @@
 namespace esphome::esp32 {
 
 ESPHOME_LOG_TAG(TAG, "preferences");
+
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+// The esp32 flash preference path routed through the KeyValueStorage interface. The store adopts the
+// "esphome" NVS handle that open() establishes very early (before the logger), so this is
+// format-identical to raw NVS -- it is the interface seam the storage-backed override hooks into.
+// The RTC path is untouched and never goes through here.
+static binary_storage::NVSStore s_pref_store;
+#endif
+
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+static storage::KeyValueStorage *s_kv = nullptr;
+
+// True iff a value of exactly len bytes exists for key; fills data on success.
+static bool pref_kv_read(uint32_t key, uint8_t *data, size_t len) {
+  size_t stored = 0;
+  if (s_kv == nullptr || s_kv->get_size(key, &stored) != storage::StorageError::STORAGE_ERROR_OK)
+    return false;
+  if (stored != len)
+    return false;
+  size_t got = 0;
+  return s_kv->get(key, data, len, &got) == storage::StorageError::STORAGE_ERROR_OK && got == len;
+}
+#endif
 
 struct NVSData {
   uint32_t key;
@@ -489,6 +517,10 @@ bool ESP32PreferenceBackend::load(uint8_t *data, size_t len) {
     }
   }
 
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+  if (s_kv != nullptr)
+    return pref_kv_read(this->key, data, len);
+#endif
   char key_name[KEY_NAME_MAX_SIZE];
   const esp_err_t err = nvs_read_value(this->nvs_handle, this->key, key_name, data, len);
   if (err == ESP_OK) {
@@ -504,14 +536,41 @@ void ESP32Preferences::open() {
   // must be deferred. See s_open_err and make_preference() below.
   // Components that need NVS check nvs_handle instead of initializing it again.
   this->nvs_handle = 0;
+#ifdef USE_ESP32_NVS_GUARD
+  nvs_guard::open_partition(&this->nvs_ready);
+  if (!this->nvs_ready)
+    return;
+  esp_err_t err = ESP_OK;
+#else
 #ifdef USE_ESP32_NVS_PLAINTEXT_MIGRATION
   esp_err_t err = migration_flash_init();
 #else
   esp_err_t err = nvs_flash_init();
 #endif
   this->nvs_ready = err == ESP_OK;
+#endif
+#ifdef USE_ESP32_PREFERENCES_NO_INTERNAL
+  // Preferences are backed by an external store bound later (set_external_preferences_store);
+  // do not open the internal "esphome" namespace or fall back to it. nvs_flash_init() above is
+  // kept because other IDF subsystems (wifi/BT calibration) may need the default partition. s_kv
+  // stays null until the external store is bound, so any preference read before then returns the
+  // default -- pre-storage readers must therefore use RTC (keep_early).
+  return;
+#endif
+#ifdef USE_ESP32_NVS_GUARD
+  const nvs_open_mode_t mode = nvs_guard::state().read_only ? NVS_READONLY : NVS_READWRITE;
+#else
+  const nvs_open_mode_t mode = NVS_READWRITE;
+#endif
   if (err == ESP_OK)
-    err = nvs_open(ESPHOME_NAMESPACE, NVS_READWRITE, &this->nvs_handle);
+    err = nvs_open(ESPHOME_NAMESPACE, mode, &this->nvs_handle);
+#ifdef USE_ESP32_NVS_GUARD
+  if (err != ESP_OK) {
+    s_open_err = err;
+    this->nvs_handle = 0;
+    return;
+  }
+#endif
 
   Metadata metadata{};
   bool adopt_latest_format = false;
@@ -545,6 +604,11 @@ void ESP32Preferences::open() {
       return;
   }
   if (err != ESP_OK) {
+#ifdef USE_ESP32_NVS_GUARD
+    nvs_close(this->nvs_handle);
+    this->nvs_handle = 0;
+    return;
+#else
     // For unrecoverable errors, erase the entire NVS partition including other namespaces.
     s_partition_erased = true;
     nvs_close(this->nvs_handle);
@@ -556,6 +620,7 @@ void ESP32Preferences::open() {
     if (err != ESP_OK)
       return;
     adopt_latest_format = true;
+#endif
   }
   if (adopt_latest_format) {
     metadata.format = FORMAT_ADOPTED;
@@ -564,6 +629,11 @@ void ESP32Preferences::open() {
       metadata.format = FORMAT_V1;
   }
   s_format = metadata.format;
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+  s_pref_store.set_namespace("esphome");
+  s_pref_store.adopt_handle(this->nvs_handle);
+  s_kv = &s_pref_store;
+#endif
 }
 
 // open() runs before the logger exists, so its outcome is logged from the first make_preference() call, whichever
@@ -603,6 +673,9 @@ ESPPreferenceObject ESP32Preferences::make_preference(size_t length, uint32_t ty
 }
 
 ESPPreferenceObject ESP32Preferences::make_preference(size_t length, uint32_t type) {
+#ifdef USE_ESP32_NVS_GUARD
+  nvs_guard::claim(type, length);
+#endif
   log_deferred_open_result(this->nvs_handle);
   // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
   return ESPPreferenceObject(new ESP32PreferenceBackend(this->make_backend_(type)));
@@ -647,8 +720,18 @@ ESPPreferenceObject ESP32Preferences::make_rtc_preference_(size_t length, uint32
 bool ESP32Preferences::sync() {
   if (s_pending_save.empty())
     return true;
+#ifdef USE_ESP32_NVS_GUARD
+  if (nvs_guard::state().read_only) {
+    s_pending_save.clear();
+    return false;
+  }
+#endif
   // No handle after reset() or a failed open, both already logged
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+  if (this->nvs_handle == 0 && s_kv == nullptr) {
+#else
   if (this->nvs_handle == 0) {
+#endif
     s_pending_save.clear();
     return false;
   }
@@ -699,6 +782,23 @@ esp_err_t ESP32Preferences::write_if_changed_(const NVSData &save, bool *changed
   const uint8_t *const data = save.data.data();
   const size_t len = save.data.size();
   *changed = false;
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+  storage::KeyValueStorage *kv = s_kv;
+  if (kv != nullptr) {
+    size_t actual_len = 0;
+    if (kv->get_size(key, &actual_len) == storage::StorageError::STORAGE_ERROR_OK && actual_len == len) {
+      SmallBufferWithHeapFallback<256> stored_data(actual_len);
+      size_t got = 0;
+      if (kv->get(key, stored_data.get(), actual_len, &got) == storage::StorageError::STORAGE_ERROR_OK &&
+          memcmp(data, stored_data.get(), len) == 0)
+        return ESP_OK;
+    }
+    if (kv->set(key, data, len) != storage::StorageError::STORAGE_ERROR_OK)
+      return ESP_FAIL;
+    *changed = true;
+    return ESP_OK;
+  }
+#endif
   char key_name[KEY_NAME_MAX_SIZE];
   // Only a stored value of the same length can be unchanged, so the comparison buffer is not allocated otherwise
   esp_err_t err = nvs_read_value(this->nvs_handle, key, key_name, nullptr, len);
@@ -734,6 +834,10 @@ esp_err_t ESP32Preferences::write_if_changed_(const NVSData &save, bool *changed
 }
 
 bool ESP32Preferences::sync_key(uint32_t key) {
+#ifdef USE_ESP32_NVS_GUARD
+  if (nvs_guard::state().read_only)
+    return false;
+#endif
   if (this->nvs_handle == 0)
     return false;
   auto it =
@@ -773,6 +877,14 @@ bool ESP32Preferences::reset() {
 static ESP32Preferences s_preferences;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 ESP32Preferences *get_preferences() { return &s_preferences; }
+
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+// Rebind the flash-preference KeyValueStorage to an external store (e.g. an esp_partition NVS on
+// external flash). All flash-backed preferences created AFTER this call read/write through the new
+// store; earlier ones keep their store. Called once the external store is initialised (storage
+// stage). RTC-backed preferences (in_flash=false) are unaffected.
+void set_external_preferences_store(storage::KeyValueStorage *kv) { s_kv = kv; }
+#endif
 
 void setup_preferences() {
   s_preferences.open();
