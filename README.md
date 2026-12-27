@@ -106,7 +106,7 @@ over the API, chip / flash / PSRAM facts for other components, ESP32-P4 PSRAM sp
 Function CoreBoard, fixes for the ESP32-P4 restart and ESP-IDF 6.1, and helpers other topics build on (replacing an
 IDF component, the loop task's core, NVS defaults at build time).
 
-Base: ESPHome `dev` at `994a87176f`.
+Base: ESPHome `dev` at `d09d54a773`.
 
 ## Examples
 
@@ -141,7 +141,7 @@ crash dumps, the helpers for component authors.
 
 ## Branches
 
-One branch per change; `main` contains every branch. Base: ESPHome `dev` at `994a87176f`.
+One branch per change; `main` contains every branch. Base: ESPHome `dev` at `d09d54a773`.
 The NVS branches (`pr/esp32-nvs-ready`, `pr/esp32-nvs-defaults`, `pr/esp32-nvs-actions`) are in
 [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) with the NVS guard (`pr/nvs`); their
 code (the NVS actions `nvs_list` / `nvs_erase`, `nvs_ready`, `add_nvs_default`) is also on this repository's `main`.
