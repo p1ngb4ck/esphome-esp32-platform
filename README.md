@@ -3,7 +3,7 @@
 ## Purpose
 ESPHome's `esp32` and `psram` platform components: settings from the detected chip revision and flash chip (one
 firmware for several board revisions), crash dumps to flash, chip / flash / PSRAM facts for other components, ESP32-P4
-PSRAM speeds up to 250 MHz, fixes for the ESP32-P4 restart and ESP-IDF 6.1, and helpers other topics build on
+PSRAM speeds up to 250 MHz, exFAT, fixes for the ESP32-P4 restart and ESP-IDF 6.1, and helpers other topics build on
 (replacing an IDF component, the loop task's core, NVS defaults at build time).
 
 ## How it works
@@ -26,8 +26,8 @@ external_components:
 
 Your own `esp32:` / `psram:` blocks then take the new options, e.g. `framework: advanced: minimum_chip_revision: "3.0"`,
 `boot_ram_probe`, `components_in_psram`, `psram: speed: 250MHz` (P4 revision 3; P4 speeds 20 / 80 / 200 / 250 MHz,
-100 MHz no longer accepted). The API actions (`chip_revision`, `flash_info`, `nvs_list`, `coredump_read`, ...)
-need `api:`; on main they stop the code generation for now (`fnv1_hash` is not imported in `esp32/__init__.py`).
+100 MHz no longer accepted). The commands `chip_revision`, `flash_info`, `nvs_list`, `coredump_read`, ... belong to the
+package system, see [device commands](CONFIGURATION.md#device-commands).
 
 ## Main options
 | Option | What it does | Default |
@@ -35,23 +35,29 @@ need `api:`; on main they stop the code generation for now (`fnv1_hash` is not i
 | `esp32` `advanced:` [`minimum_chip_revision`][o-esp32] | P4: `0.0`, `0.1`, `1.0`, `3.0`, `3.1` | detected |
 | `esp32` `advanced:` [`boot_ram_probe`][o-esp32] | log the lowest free internal RAM of the first 90 s | `false` |
 | `esp32` `advanced:` [`components_in_psram`][o-esp32] | component objects in a PSRAM section | `false` |
+| `esp32` `advanced:` [`enable_exfat`][o-esp32] | exFAT in FatFs, for drivers that mount FAT media | `false` |
 | `esp32` [`board: esp32-s31-function-coreboard-1`][o-esp32] | the ESP32-S31 Function CoreBoard 1 | - |
 | [build variables][o-build] | `ESPHOME_CHIP_REVISION`, `ESPHOME_FLASH_ID`, `ESPHOME_FLASH_MAX_FREQUENCY` | - |
-| [`coredump` partition][o-core] | crash dumps to flash, read with the API actions | - |
+| [`coredump` partition][o-core] | crash dumps to flash | - |
 | `psram` [`speed`][o-psram] | ESP32-P4: `20MHz`, `80MHz`, `200MHz`, `250MHz` (revision 3) | variant's |
 
 [o-esp32]: CONFIGURATION.md#esp32
 [o-build]: CONFIGURATION.md#build-variables
 [o-core]: CONFIGURATION.md#crash-dumps
-[o-api]: CONFIGURATION.md#api-actions
+[o-api]: CONFIGURATION.md#device-commands
 [o-psram]: CONFIGURATION.md#psram
 [o-auth]: CONFIGURATION.md#for-component-authors
 
 ## Catalog
 Components (folder on `main` - options):
-- [`esp32`](https://github.com/p1ngb4ck/esphome-esp32-platform/tree/main/components/esp32) - [esp32][o-esp32],
-  [build variables][o-build], [crash dumps][o-core], [API actions][o-api], [for component authors][o-auth]
-- [`psram`](https://github.com/p1ngb4ck/esphome-esp32-platform/tree/main/components/psram) - [psram][o-psram]
+- [`esp32`](https://github.com/p1ngb4ck/esphome-esp32-platform/tree/main/components/esp32): the ESP32 platform with
+  settings from the detected chip and flash, crash dumps, exFAT and the helpers - [esp32][o-esp32],
+  [build variables][o-build], [crash dumps][o-core], [device commands][o-api], [for component authors][o-auth]
+- [`psram`](https://github.com/p1ngb4ck/esphome-esp32-platform/tree/main/components/psram): external RAM with the
+  ESP32-P4 speeds up to 250 MHz - [psram][o-psram]
+
+The package system's part of these components is in
+[esphome-package-manager](https://github.com/p1ngb4ck/esphome-package-manager) (`patches/`).
 
 Branches:
 - [main][b-main] (the whole topic)
@@ -90,23 +96,31 @@ Branches:
 [b-15]: https://github.com/p1ngb4ck/esphome-esp32-platform/tree/pr/psram-ext-stack-guaranteed
 [b-16]: https://github.com/p1ngb4ck/esphome-esp32-platform/tree/pr/psram-p4-speeds
 
-Needed topic repos: none (upstream ESPHome only). The NVS branches of `esp32` (`pr/esp32-nvs-ready`,
-`pr/esp32-nvs-defaults`, `pr/esp32-nvs-actions`) are in
-[esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers).
+Needs:
+- Always: nothing but upstream ESPHome.
+- Only with `preferences: external_nvs` or `storage_backend`:
+  [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) (`preferences`, `binary_storage`) and
+  [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface) (`storage`).
 
-All topics together: `github://p1ngb4ck/esphome@dev`.
+The NVS branches of `esp32` (`pr/esp32-nvs-ready`, `pr/esp32-nvs-defaults`, `pr/esp32-nvs-actions`) are in
+[esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers), the exFAT branch
+(`pr/esp32-exfat-fat-volumes`) in
+[esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface).
+
+All topics together: [`p1ngb4ck/esphome`](https://github.com/p1ngb4ck/esphome) `dev`, installed as the ESPHome (see
+[Branches](#branches)).
 
 ---
 
 # Detailed version
 
 Changes to ESPHome's `esp32` and `psram` platform components: settings from the detected chip revision and flash
-chip (one firmware for different board revisions), crash dumps to flash with API access, NVS browsing and erasing
-over the API, chip / flash / PSRAM facts for other components, ESP32-P4 PSRAM speeds up to 250 MHz, the ESP32-S31
-Function CoreBoard, fixes for the ESP32-P4 restart and ESP-IDF 6.1, and helpers other topics build on (replacing an
-IDF component, the loop task's core, NVS defaults at build time).
+chip (one firmware for different board revisions), crash dumps to flash, chip / flash / PSRAM facts for other
+components, ESP32-P4 PSRAM speeds up to 250 MHz, exFAT, the ESP32-S31 Function CoreBoard, fixes for the ESP32-P4
+restart and ESP-IDF 6.1, and helpers other topics build on (replacing an IDF component, the loop task's core, NVS
+defaults at build time).
 
-Base: ESPHome `dev` at `994a87176f`.
+Base: ESPHome `dev` at `d09d54a773`.
 
 ## Examples
 
@@ -129,10 +143,10 @@ psram:
 The ESP32-P4 PSRAM speeds of this repository are 20 / 80 / 200 / 250 MHz: upstream's `speed: 100MHz` on the P4 is
 not accepted here (a config with it fails validation).
 
-With `api:` the device answers the API actions `chip_revision`, `flash_info`, `flash_verify`, `nvs_list`,
-`nvs_erase` and, with a `coredump` partition in the partition table, `coredump_info`, `coredump_read`,
-`coredump_erase`. On `main` these actions currently stop the code generation (`fnv1_hash` is used in
-`esp32/__init__.py` but not imported); a config with `api:` does not build until that is fixed.
+The commands `chip_revision`, `flash_info`, `flash_verify`, `nvs_list`, `nvs_erase` and, with a `coredump` partition,
+`coredump_info`, `coredump_read`, `coredump_erase` need the package system of
+[esphome-package-manager](https://github.com/p1ngb4ck/esphome-package-manager). They work in `p1ngb4ck/esphome` `dev`,
+not through `external_components` on a stock ESPHome.
 
 ## More
 
@@ -141,10 +155,11 @@ crash dumps, the helpers for component authors.
 
 ## Branches
 
-One branch per change; `main` contains every branch. Base: ESPHome `dev` at `994a87176f`.
+One branch per change; `main` contains every branch. Base: ESPHome `dev` at `d09d54a773`.
 The NVS branches (`pr/esp32-nvs-ready`, `pr/esp32-nvs-defaults`, `pr/esp32-nvs-actions`) are in
 [esphome-storage-drivers](https://github.com/p1ngb4ck/esphome-storage-drivers) with the NVS guard (`pr/nvs`); their
-code (the NVS actions `nvs_list` / `nvs_erase`, `nvs_ready`, `add_nvs_default`) is also on this repository's `main`.
+code (`nvs_ready`, `add_nvs_default`, the NVS browsing) is also on this repository's `main`. The branches with API
+actions hold them as they were before they became commands of the package system.
 
 Per branch: change; chips; needs.
 
@@ -175,9 +190,12 @@ Per branch: change; chips; needs.
 - `pr/psram-ext-stack-guaranteed`: task stacks in PSRAM allowed only when PSRAM is guaranteed; chips with PSRAM;
   needs -.
 
-Single changes can be used on their own: `github://p1ngb4ck/esphome-esp32-platform@pr/esp32-coredump`. All topics
-together: `github://p1ngb4ck/esphome@dev`. `external_components` replaces components only; the ESPHome core of the
-build host stays as installed.
+Single changes can be used on their own: `github://p1ngb4ck/esphome-esp32-platform@pr/esp32-coredump`.
+
+All topics together: [`p1ngb4ck/esphome`](https://github.com/p1ngb4ck/esphome) `dev` is ESPHome with every topic and the
+package system. Its components need its own core, so install it as the ESPHome
+(`pip install https://github.com/p1ngb4ck/esphome/archive/dev.zip`), not as a source of `external_components`, which
+replaces components only.
 
 ## License
 

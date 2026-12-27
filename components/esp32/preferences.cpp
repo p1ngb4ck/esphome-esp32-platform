@@ -11,6 +11,7 @@
 #endif
 #include <esp_attr.h>
 #include <esp_idf_version.h>
+#include <esp_system.h>
 #include <nvs_flash.h>
 #include <soc/soc_caps.h>
 #include <algorithm>
@@ -40,22 +41,32 @@ static binary_storage::NVSStore s_pref_store;
 
 #ifdef USE_ESP32_PREFERENCES_STORAGE
 static storage::KeyValueStorage *s_kv = nullptr;
+static storage::KeyValueStorage *s_external = nullptr;
+
+static storage::KeyValueStorage *current_kv() {
+  return s_external != nullptr && s_external->is_initialized() ? s_external : s_kv;
+}
+
+static storage::KeyValueStorage *kv_of(storage::KeyValueStorage *kv) { return kv != nullptr ? kv : current_kv(); }
 
 // True iff a value of exactly len bytes exists for key; fills data on success.
-static bool pref_kv_read(uint32_t key, uint8_t *data, size_t len) {
+static bool pref_kv_read(storage::KeyValueStorage *kv, uint32_t key, uint8_t *data, size_t len) {
   size_t stored = 0;
-  if (s_kv == nullptr || s_kv->get_size(key, &stored) != storage::StorageError::STORAGE_ERROR_OK)
+  if (kv == nullptr || kv->get_size(key, &stored) != storage::StorageError::STORAGE_ERROR_OK)
     return false;
   if (stored != len)
     return false;
   size_t got = 0;
-  return s_kv->get(key, data, len, &got) == storage::StorageError::STORAGE_ERROR_OK && got == len;
+  return kv->get(key, data, len, &got) == storage::StorageError::STORAGE_ERROR_OK && got == len;
 }
 #endif
 
 struct NVSData {
   uint32_t key;
   SmallInlineBuffer<8> data;  // Most prefs fit in 8 bytes (covers fan, cover, select, etc.)
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+  storage::KeyValueStorage *kv{nullptr};
+#endif
 };
 
 // The NVS namespace for ESPHome's preferences.
@@ -165,24 +176,30 @@ static constexpr size_t RTC_PREF_MAX_WORDS = 255;  // length_words field is a ui
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 static RTC_NOINIT_ATTR uint32_t s_rtc_storage[RTC_PREF_SIZE_WORDS];
 
-static bool save_to_rtc(uint16_t offset, uint32_t key, uint8_t length_words, const uint8_t *data, size_t len) {
-  if (rtc_pref_bytes_to_words(len) != length_words)
-    return false;
-  const size_t buffer_size = static_cast<size_t>(length_words) + 1;
-  if (static_cast<size_t>(offset) + buffer_size > RTC_PREF_SIZE_WORDS)
-    return false;
-  rtc_pref_encode(&s_rtc_storage[offset], key, length_words, data, len);
-  return true;
-}
+struct RtcStore {
+  static constexpr size_t STEP = 4;
+  static constexpr size_t MAX_RECORD = sizeof(s_rtc_storage);
+  size_t size() const { return sizeof(s_rtc_storage); }
+  // No search after a power-on or brownout (garbage). A deep sleep wake keeps RTC memory and can run new firmware
+  // (ota.on_end can enter deep sleep), so it is searched like a reset.
+  bool kept() const {
+    const esp_reset_reason_t reason = esp_reset_reason();
+    return reason != ESP_RST_POWERON && reason != ESP_RST_BROWNOUT;
+  }
+  bool read(size_t at, uint8_t *dest, size_t n) const {
+    memcpy(dest, reinterpret_cast<const uint8_t *>(s_rtc_storage) + at, n);
+    return true;
+  }
+  bool write(size_t at, const uint8_t *src, size_t n) const {
+    memcpy(reinterpret_cast<uint8_t *>(s_rtc_storage) + at, src, n);
+    return true;
+  }
+  const uint8_t *snapshot(bool take) const {
+    return rtc_pref_snapshot(take, RTC_PREF_SIZE_WORDS,
+                             [](uint32_t *words) { memcpy(words, s_rtc_storage, sizeof(s_rtc_storage)); });
+  }
+};
 
-static bool load_from_rtc(uint16_t offset, uint32_t key, uint8_t length_words, uint8_t *data, size_t len) {
-  if (rtc_pref_bytes_to_words(len) != length_words)
-    return false;
-  const size_t buffer_size = static_cast<size_t>(length_words) + 1;
-  if (static_cast<size_t>(offset) + buffer_size > RTC_PREF_SIZE_WORDS)
-    return false;
-  return rtc_pref_decode(&s_rtc_storage[offset], key, length_words, data, len);
-}
 #endif  // USE_ESP32_RTC_PREFERENCES_STORAGE
 
 // open() runs from app_main() before the logger is initialized, so any failure
@@ -473,9 +490,11 @@ static void migration_log_result() {
 #endif  // USE_ESP32_NVS_PLAINTEXT_MIGRATION
 
 bool ESP32PreferenceBackend::save(const uint8_t *data, size_t len) {
+  if (!this->is_valid())
+    return false;
 #ifdef USE_ESP32_RTC_PREFERENCES_STORAGE
-  if (!this->in_flash)
-    return save_to_rtc(this->rtc_offset, this->key, this->length_words, data, len);
+  if (this->storage == PreferenceStorage::PREFERENCE_STORAGE_RTC)
+    return rtc_pref_save(RtcStore{}, this->rtc_offset, this->key, this->length_words * 4u, data, len);
 #endif
   // try find in pending saves and update that
   for (auto &obj : s_pending_save) {
@@ -487,23 +506,25 @@ bool ESP32PreferenceBackend::save(const uint8_t *data, size_t len) {
   NVSData save{};
   save.key = this->key;
   save.data.set(data, len);
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+  save.kv = this->kv;
+#endif
   s_pending_save.push_back(std::move(save));
   ESP_LOGVV(TAG, "s_pending_save: key: %" PRIu32 ", len: %zu", this->key, len);
   return true;
 }
 
+// RTC memory does not survive a power loss, so only an NVS preference syncs
 bool ESP32PreferenceBackend::sync() {
-#ifdef USE_ESP32_RTC_PREFERENCES_STORAGE
-  if (!this->in_flash)
-    return false;  // RTC memory does not survive a power loss
-#endif
-  return get_preferences()->sync_key(this->key);
+  return this->storage == PreferenceStorage::PREFERENCE_STORAGE_NVS && get_preferences()->sync_key(this->key);
 }
 
 bool ESP32PreferenceBackend::load(uint8_t *data, size_t len) {
+  if (!this->is_valid())
+    return false;
 #ifdef USE_ESP32_RTC_PREFERENCES_STORAGE
-  if (!this->in_flash)
-    return load_from_rtc(this->rtc_offset, this->key, this->length_words, data, len);
+  if (this->storage == PreferenceStorage::PREFERENCE_STORAGE_RTC)
+    return rtc_pref_load(RtcStore{}, this->rtc_offset, this->key, this->length_words * 4u, data, len);
 #endif
   // try find in pending saves and load from that
   for (auto &obj : s_pending_save) {
@@ -518,11 +539,11 @@ bool ESP32PreferenceBackend::load(uint8_t *data, size_t len) {
   }
 
 #ifdef USE_ESP32_PREFERENCES_STORAGE
-  if (s_kv != nullptr)
-    return pref_kv_read(this->key, data, len);
+  if (kv_of(this->kv) != nullptr)
+    return pref_kv_read(kv_of(this->kv), this->key, data, len);
 #endif
   char key_name[KEY_NAME_MAX_SIZE];
-  const esp_err_t err = nvs_read_value(this->nvs_handle, this->key, key_name, data, len);
+  const esp_err_t err = nvs_read_value(get_preferences()->nvs_handle, this->key, key_name, data, len);
   if (err == ESP_OK) {
     ESP_LOGVV(TAG, "NVS read '%s': length=%zu", key_name, len);
     return true;
@@ -677,15 +698,16 @@ ESPPreferenceObject ESP32Preferences::make_preference(size_t length, uint32_t ty
   nvs_guard::claim(type, length);
 #endif
   log_deferred_open_result(this->nvs_handle);
-  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-  return ESPPreferenceObject(new ESP32PreferenceBackend(this->make_backend_(type)));
+  return ESPPreferenceObject(this->make_backend_(type));
 }
 
 ESP32PreferenceBackend ESP32Preferences::make_backend_(uint32_t type) const {
-  // in_flash keeps its default of true, selecting the NVS path
   ESP32PreferenceBackend backend;
-  backend.nvs_handle = this->nvs_handle;
+  backend.storage = PreferenceStorage::PREFERENCE_STORAGE_NVS;
   backend.key = type;
+#ifdef USE_ESP32_PREFERENCES_STORAGE
+  backend.kv = s_kv == nullptr ? current_kv() : s_kv;
+#endif
   return backend;
 }
 
@@ -706,11 +728,11 @@ ESPPreferenceObject ESP32Preferences::make_rtc_preference_(size_t length, uint32
     ESP_LOGE(TAG, "RTC preference storage full, cannot allocate %" PRIu32 " words", total_words);
     return {};
   }
-  auto *pref = new ESP32PreferenceBackend();  // NOLINT(cppcoreguidelines-owning-memory)
-  pref->key = type;
-  pref->in_flash = false;
-  pref->rtc_offset = this->current_rtc_offset_;
-  pref->length_words = static_cast<uint8_t>(length_words);
+  ESP32PreferenceBackend pref;
+  pref.key = type;
+  pref.storage = PreferenceStorage::PREFERENCE_STORAGE_RTC;
+  pref.rtc_offset = this->current_rtc_offset_ * 4u;
+  pref.length_words = static_cast<uint8_t>(length_words);
   this->current_rtc_offset_ += static_cast<uint16_t>(total_words);
 
   return ESPPreferenceObject(pref);
@@ -727,11 +749,7 @@ bool ESP32Preferences::sync() {
   }
 #endif
   // No handle after reset() or a failed open, both already logged
-#ifdef USE_ESP32_PREFERENCES_STORAGE
-  if (this->nvs_handle == 0 && s_kv == nullptr) {
-#else
   if (this->nvs_handle == 0) {
-#endif
     s_pending_save.clear();
     return false;
   }
@@ -767,7 +785,8 @@ bool ESP32Preferences::sync() {
              failed);
   }
 
-  // note: commit on esp-idf currently is a no-op, nvs_set_blob always writes
+  if (this->nvs_handle == 0)
+    return failed == 0;
   esp_err_t err = nvs_commit(this->nvs_handle);
   if (err != 0) {
     ESP_LOGV(TAG, "nvs_commit() failed: %s", esp_err_to_name(err));
@@ -783,7 +802,7 @@ esp_err_t ESP32Preferences::write_if_changed_(const NVSData &save, bool *changed
   const size_t len = save.data.size();
   *changed = false;
 #ifdef USE_ESP32_PREFERENCES_STORAGE
-  storage::KeyValueStorage *kv = s_kv;
+  storage::KeyValueStorage *kv = kv_of(save.kv);
   if (kv != nullptr) {
     size_t actual_len = 0;
     if (kv->get_size(key, &actual_len) == storage::StorageError::STORAGE_ERROR_OK && actual_len == len) {
@@ -879,11 +898,8 @@ static ESP32Preferences s_preferences;  // NOLINT(cppcoreguidelines-avoid-non-co
 ESP32Preferences *get_preferences() { return &s_preferences; }
 
 #ifdef USE_ESP32_PREFERENCES_STORAGE
-// Rebind the flash-preference KeyValueStorage to an external store (e.g. an esp_partition NVS on
-// external flash). All flash-backed preferences created AFTER this call read/write through the new
-// store; earlier ones keep their store. Called once the external store is initialised (storage
-// stage). RTC-backed preferences (in_flash=false) are unaffected.
-void set_external_preferences_store(storage::KeyValueStorage *kv) { s_kv = kv; }
+// For package preferences, and for all without the internal NVS
+void set_external_preferences_store(storage::KeyValueStorage *kv) { s_external = kv; }
 #endif
 
 void setup_preferences() {
