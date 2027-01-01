@@ -4454,7 +4454,8 @@ def _sync_exfat_fatfs_override(enabled: bool, idf_ver: str, variant: str) -> str
     version so an IDF switch re-copies; a copy nobody points at is inert."""
     import shutil
 
-    from esphome.espidf.framework import _get_framework_path, check_esp_idf_install
+    from esphome.espidf.framework import _get_framework_path
+    from esphome.espidf.toolchain import _get_esphome_esp_idf_paths
 
     # Earlier revisions kept the copy in <build>/components, which IDF scans on its own and
     # which outranks the manifest; a copy left there would shadow this one or keep exFAT on.
@@ -4476,7 +4477,7 @@ def _sync_exfat_fatfs_override(enabled: bool, idf_ver: str, variant: str) -> str
     if not src.is_dir():
         # First-ever build: the toolchain would install the IDF minutes from now anyway —
         # front-load it so the copy source exists.
-        check_esp_idf_install(idf_ver, targets=[variant])
+        _get_esphome_esp_idf_paths(idf_ver)
     if not src.is_dir():
         raise cv.Invalid(
             "enable_exfat: cannot locate the ESP-IDF fatfs component to patch "
